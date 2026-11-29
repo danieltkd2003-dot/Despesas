@@ -1,4 +1,4 @@
-const CACHE = 'despesas-v3';
+const CACHE = 'despesas-v4';
 const ARQUIVOS = ['./', './index.html', './manifest.json', './icone.png'];
 self.addEventListener('install', e => {
   e.waitUntil(caches.open(CACHE).then(c => c.addAll(ARQUIVOS)));

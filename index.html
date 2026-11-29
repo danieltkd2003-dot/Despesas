@@ -225,6 +225,22 @@ img.recibo{display:block;max-width:100%;max-height:320px;margin:12px auto 0;bord
 .teclado button{width:76px;height:76px;border-radius:50%;border:0;background:var(--surface);box-shadow:var(--shadow);font-size:28px;font-weight:500}
 .teclado button:active{background:var(--line)}
 .teclado button.txtBtn{background:none;box-shadow:none;font-size:15px;font-weight:600;color:var(--brand)}
+/* sugestão automática */
+.sugestao{display:none;align-items:center;gap:6px;margin-top:8px;font-size:13px;color:var(--brand);font-weight:500}
+.sugestao.on{display:flex}
+.filtroAtivo{display:inline-flex;align-items:center;gap:6px;border:0;border-radius:999px;padding:7px 12px;font-size:14px;font-weight:600;
+  background:var(--brand-soft);color:var(--brand);margin:0 0 12px}
+.regra{display:flex;align-items:center;gap:10px;padding:10px 16px;font-size:15px}
+.regra + .regra{border-top:1px solid var(--line)}
+.regra b{font-weight:600}
+.regra .txt small{font-size:12px}
+.aprendido{padding:12px 16px;border-top:1px solid var(--line);font-size:14px}
+.aprendido div{margin:6px 0;color:var(--text-2)}
+.aprendido b{color:var(--text);font-weight:600}
+.testeRes{margin-top:8px;font-size:14px;min-height:20px;color:var(--text-2)}
+.linhaForm{display:flex;gap:8px;padding:12px 16px;border-top:1px solid var(--line)}
+.linhaForm input{flex:1.3;min-width:0}
+.linhaForm select{flex:1;min-width:0;padding:12px 10px;border-radius:12px;border:1px solid var(--line);background:var(--surface-2);min-height:48px}
 @media (prefers-reduced-motion: reduce){*{animation:none!important;transition:none!important}}
 </style>
 </head>
@@ -305,6 +321,11 @@ function carregar(k, d){ try { const v = JSON.parse(localStorage.getItem(k)); re
 // mesma chave da versão anterior do app, para não perder os gastos já salvos
 let gastos = carregar('gastosApp', []).map(g => ({...g, id: String(g.id), foto: g.foto || null}));
 let cats = carregar('categorias', ['Alimentação','Transporte','Moradia','Saúde','Lazer','Compras','Educação','Outros']);
+let pagamentos = carregar('pagamentos', ['Pix','Débito','Crédito','Dinheiro','Boleto','Transferência']);
+let regras = carregar('regras', []);              // [{termo, cat}] criadas por você
+let autoCat = carregar('autoCat', true);          // sugerir categoria automaticamente
+const PAG_EMOJI = {'Pix':'⚡','Débito':'💳','Crédito':'💳','Dinheiro':'💵','Boleto':'🧾','Transferência':'🏦','Vale-refeição':'🍴','Vale-alimentação':'🛒'};
+const emojiPag = p => PAG_EMOJI[p] || (semAcento(p).includes('pix') ? '⚡' : semAcento(p).includes('dinheiro') ? '💵' : '💳');
 const CORES_AMB = ['#1565c0','#2e7d32','#6a1b9a','#c2410c','#00838f','#ad1457','#5d4037'];
 let ambientes = carregar('ambientes', [
   {id:'pessoal', nome:'Pessoal', ico:'👤'},
@@ -328,6 +349,9 @@ function salvar(){
     localStorage.setItem('categorias', JSON.stringify(cats));
     localStorage.setItem('orcamentos', JSON.stringify(orcamentos));
     localStorage.setItem('ambientes', JSON.stringify(ambientes));
+    localStorage.setItem('pagamentos', JSON.stringify(pagamentos));
+    localStorage.setItem('regras', JSON.stringify(regras));
+    localStorage.setItem('autoCat', JSON.stringify(autoCat));
     return true;
   } catch(e){
     alert('Sem espaço para salvar. Faça um backup em Ajustes e apague fotos ou gastos antigos.');
@@ -384,9 +408,70 @@ function trocarAmb(id){
   else render[paginaAtual]();
 }
 
+/* ---------- categorização automática ----------
+   Ordem de decisão:
+   1. Regras que você criou (palavra → categoria)
+   2. Seu histórico: mesma descrição já lançada antes (mais forte) e palavras parecidas
+   3. Dicionário embutido de palavras-chave
+   A base aprende sozinha: cada despesa salva (ou corrigida) entra no histórico. */
+const PARADAS = new Set(['de','da','do','das','dos','em','no','na','nos','nas','com','para','pra','por','um','uma','uns','umas','compra','compras','pagamento','pgto','ltda','eireli','sa','me','epp','cia','loja','the','and']);
+function palavras(t){
+  return [...new Set(semAcento(t || '').replace(/[^a-z0-9 ]/g, ' ').split(/\s+/)
+    .filter(w => w.length >= 3 && !PARADAS.has(w) && !/^\d+$/.test(w)))];
+}
+let _base = null;
+function base(){
+  if (_base) return _base;
+  const exato = {}, termos = {}, pag = {};
+  for (const g of gastos){
+    if (!g.desc || !g.cat) continue;
+    const d = semAcento(g.desc).trim();
+    if (g.pag) (pag[d] = pag[d] || {})[g.pag] = (pag[d][g.pag] || 0) + 1;
+    if (g.cat === 'Outros') continue;   // "Outros" = não sei; não serve de exemplo
+    (exato[d] = exato[d] || {})[g.cat] = (exato[d][g.cat] || 0) + 1;
+    for (const w of palavras(g.desc)) (termos[w] = termos[w] || {})[g.cat] = (termos[w][g.cat] || 0) + 1;
+  }
+  return _base = {exato, termos, pag};
+}
+const maisVotado = o => Object.entries(o || {}).sort((a, b) => b[1] - a[1])[0];
+function preverCategoria(desc){
+  const d = semAcento(desc || '').trim();
+  if (d.length < 2) return null;
+  const valida = c => cats.includes(c);
+  for (const rg of regras){
+    const t = semAcento(rg.termo).trim();
+    if (t && valida(rg.cat) && new RegExp('(^|[^a-z0-9])' + t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '([^a-z0-9]|$)').test(d))
+      return {cat: rg.cat, motivo: `regra “${rg.termo}”`, forte: true};
+  }
+  const b = base();
+  const ex = maisVotado(Object.fromEntries(Object.entries(b.exato[d] || {}).filter(([c]) => valida(c))));
+  if (ex) return {cat: ex[0], motivo: 'igual a lançamentos anteriores', forte: true};
+  const pontos = {};
+  const ps = palavras(desc);
+  for (const w of ps){
+    const porCat = b.termos[w]; if (!porCat) continue;
+    const tot = Object.values(porCat).reduce((a, n) => a + n, 0);
+    for (const [c, n] of Object.entries(porCat)) if (valida(c)) pontos[c] = (pontos[c] || 0) + n / tot;   // palavra que só aparece numa categoria vale mais
+  }
+  const melhor = maisVotado(pontos);
+  if (melhor && melhor[1] >= 0.6){
+    const w = ps.find(w => b.termos[w] && b.termos[w][melhor[0]]);
+    return {cat: melhor[0], motivo: `aprendido com “${w}”`};
+  }
+  for (const [c, lista] of Object.entries(PALAVRAS)){
+    const w = lista.find(p => new RegExp('\\b' + p + '\\b').test(d));
+    if (valida(c) && w) return {cat: c, motivo: `palavra-chave “${w}”`};
+  }
+  return null;
+}
+function preverPagamento(desc){
+  const v = maisVotado(base().pag[semAcento(desc || '').trim()]);
+  return v && pagamentos.includes(v[0]) ? v[0] : null;
+}
+
 /* ---------- navegação ---------- */
 let editId = null, fotoAtual = null, paginaAtual = 'novo';
-let mesVer = hoje().slice(0, 7), catSel = '', busca = '';
+let mesVer = hoje().slice(0, 7), catSel = '', pagSel = '', busca = '';
 function ir(id){
   document.querySelectorAll('.page').forEach(p => p.classList.toggle('on', p.id === id));
   document.querySelectorAll('.nav button').forEach(b => b.classList.toggle('on', b.dataset.pg === id));
@@ -427,26 +512,50 @@ function renderNovo(){
     <p class="dica" id="vozTxt">Toque no microfone e diga: “35 reais almoço”</p>`}
   </div>
   <div class="card">
-    <div class="mini">Categoria</div>
-    <div class="chips" id="chipsCat">${lista.map(c => `<button type="button" class="chip" style="--c:${cor(c)}" data-c="${esc(c)}" onclick="setCat(this.dataset.c)">${emoji(c)} ${esc(c)}</button>`).join('')}</div>
+    <div class="campo" style="margin-top:0"><label for="fDesc">Descrição</label><input id="fDesc" placeholder="Ex.: Supermercado, Uber, farmácia…" autocomplete="off" value="${g ? esc(g.desc) : ''}" oninput="aoDigitarDesc()"></div>
+    <div class="mini" style="margin-top:14px">Categoria</div>
+    <div class="chips" id="chipsCat">${lista.map(c => `<button type="button" class="chip" style="--c:${cor(c)}" data-c="${esc(c)}" onclick="setCat(this.dataset.c, true)">${emoji(c)} ${esc(c)}</button>`).join('')}</div>
+    <div class="sugestao" id="sugCat"></div>
     <input type="hidden" id="fCat">
-    <div class="campo"><label for="fDesc">Descrição</label><input id="fDesc" placeholder="Ex.: Supermercado, Uber, farmácia…" value="${g ? esc(g.desc) : ''}"></div>
+    <div class="mini" style="margin-top:14px">Meio de pagamento</div>
+    <div class="chips" id="chipsPag">${(g && g.pag && !pagamentos.includes(g.pag) ? [...pagamentos, g.pag] : pagamentos).map(p => `<button type="button" class="chip" data-p="${esc(p)}" onclick="setPag(this.dataset.p, true)">${emojiPag(p)} ${esc(p)}</button>`).join('')}</div>
     <div class="campo"><label for="fData">Data</label><input type="date" id="fData" value="${g ? g.data : hoje()}" max="${hoje()}"></div>
     <label class="foto">📷 <span id="fotoTxt">Adicionar foto do recibo</span><input type="file" accept="image/*" hidden onchange="lerFoto(this)"></label>
     <div id="prevFoto"></div>
   </div>
   <div class="salvarBar"><button class="btn cheio" onclick="salvarGasto()">${g ? 'Salvar alterações' : 'Salvar despesa'}</button></div>`;
+  catManual = !!g; pagManual = !!g; catPadrao = catInicial; catAuto = false;
   setCat(catInicial);
+  setPag(g ? (g.pag || '') : ultimoPag(ambAtivo)); pagPadrao = pagAtual; pagAuto = false;
   marcaAmbForm(g ? g.amb : (ambAtivo === 'todos' ? null : ambAtivo));
   mostrarFoto();
 }
 let formAmb = null;
-function escolheAmbForm(id){ if (!editId) setAmbiente(id); marcaAmbForm(id); }
+function escolheAmbForm(id){ if (!editId) setAmbiente(id); marcaAmbForm(id); if (!pagManual && !editId) setPag(ultimoPag(id)); }
+function ultimoPag(amb){ const u = carregar('ultimoPag', {}); return pagamentos.includes(u[amb]) ? u[amb] : ''; }
+function setPag(p, manual){
+  if (manual){ pagManual = true; if (p === pagAtual) p = ''; }   // tocar de novo desmarca
+  pagAtual = p;
+  document.querySelectorAll('#chipsPag .chip').forEach(b => b.classList.toggle('on', b.dataset.p === p));
+}
+function aoDigitarDesc(){
+  clearTimeout(_tDesc);
+  _tDesc = setTimeout(() => {
+    const desc = $('#fDesc').value;
+    if (!pagManual){ const pg = preverPagamento(desc); if (pg){ setPag(pg); pagAuto = true; } else if (pagAuto){ setPag(pagPadrao); pagAuto = false; } }
+    if (catManual || !autoCat) return;
+    const pr = preverCategoria(desc), s = $('#sugCat');
+    if (pr){ setCat(pr.cat); catAuto = true; s.innerHTML = `✨ ${emoji(pr.cat)} ${esc(pr.cat)} sugerida · ${esc(pr.motivo)}`; s.classList.add('on'); }
+    else { s.classList.remove('on'); if (catAuto){ setCat(catPadrao); catAuto = false; } }
+  }, 250);
+}
 function marcaAmbForm(id){
   formAmb = id;
   document.querySelectorAll('#chipsAmb .chip').forEach(b => b.classList.toggle('on', b.dataset.a === id));
 }
-function setCat(c){
+let pagPadrao = '', pagAuto = false, catPadrao = '', catAuto = false, catManual = false, pagManual = false, pagAtual = '', _tDesc;
+function setCat(c, manual){
+  if (manual){ catManual = true; $('#sugCat').classList.remove('on'); }
   $('#fCat').value = c;
   document.querySelectorAll('#chipsCat .chip').forEach(b => b.classList.toggle('on', b.dataset.c === c));
 }
@@ -480,7 +589,7 @@ function salvarGasto(){
   const valor = numero($('#fValor').value);
   if (!valor || valor <= 0){ toast('Informe um valor'); $('#fValor').focus(); return; }
   if (!formAmb){ toast('Escolha onde lançar: pessoal ou empresa'); window.scrollTo(0, 0); return; }
-  const dados = { amb: formAmb, valor, cat: $('#fCat').value, desc: $('#fDesc').value.trim(), data: $('#fData').value || hoje(), foto: fotoAtual };
+  const dados = { amb: formAmb, pag: pagAtual, valor, cat: $('#fCat').value, desc: $('#fDesc').value.trim(), data: $('#fData').value || hoje(), foto: fotoAtual };
   const backup = JSON.stringify(gastos);
   if (editId){
     Object.assign(gastos.find(x => x.id === editId), dados);
@@ -488,7 +597,8 @@ function salvarGasto(){
     gastos.push({ id: Date.now().toString(36) + Math.random().toString(36).slice(2, 6), ...dados });
   }
   if (!salvar()){ gastos = JSON.parse(backup); return; }
-  try { localStorage.setItem('ultimaCat', dados.cat); } catch(e){}
+  _base = null;   // a base de análise aprende com este lançamento
+  try { localStorage.setItem('ultimaCat', dados.cat); const u = carregar('ultimoPag', {}); u[dados.amb] = dados.pag; localStorage.setItem('ultimoPag', JSON.stringify(u)); } catch(e){}
   const editando = !!editId;
   editId = null; fotoAtual = null;
   atualizarTopo();
@@ -524,9 +634,10 @@ async function lerRecibo(){
               valor: { type: 'number', description: 'Valor TOTAL pago, em reais' },
               desc:  { type: 'string', description: 'Nome do estabelecimento ou do que foi comprado' },
               cat:   { type: 'string', enum: cats },
-              data:  { type: 'string', description: 'Data da compra no formato AAAA-MM-DD, ou vazio se não aparecer' }
+              data:  { type: 'string', description: 'Data da compra no formato AAAA-MM-DD, ou vazio se não aparecer' },
+              pag:   { type: 'string', enum: [...pagamentos, ''], description: 'Meio de pagamento impresso no recibo, ou vazio se não aparecer' }
             },
-            required: ['valor', 'desc', 'cat', 'data'],
+            required: ['valor', 'desc', 'cat', 'data', 'pag'],
             additionalProperties: false
           }}
         },
@@ -546,7 +657,10 @@ async function lerRecibo(){
     if (!res.valor) throw new Error('não encontrei o valor na foto');
     $('#fValor').value = Number(res.valor).toFixed(2).replace('.', ',');
     if (res.desc) $('#fDesc').value = res.desc;
-    if (cats.includes(res.cat)) setCat(res.cat);
+    const pr = autoCat ? preverCategoria(res.desc) : null;   // seu histórico/regras têm prioridade
+    if (pr && pr.forte) setCat(pr.cat, true); else if (cats.includes(res.cat)) setCat(res.cat, true);
+    if (res.pag && pagamentos.includes(res.pag)) setPag(res.pag, true);
+    else if (!pagManual){ const pg = preverPagamento(res.desc); if (pg) setPag(pg); }
     if (/^\d{4}-\d{2}-\d{2}$/.test(res.data) && res.data <= hoje()) $('#fData').value = res.data;
     toast('🤖 Recibo lido! Confira e salve');
   } catch(e){
@@ -602,19 +716,27 @@ function interpretar(texto){
   else if (/\bontem\b/.test(n)){ $('#fData').value = hoje(-1); t = t.replace(/ontem/i, ' '); }
   else { $('#fData').value = hoje(); t = t.replace(/\bhoje\b/i, ' '); }
 
-  const nt = semAcento(t);
-  let cat = cats.find(k => nt.includes(semAcento(k)));
-  if (!cat){
-    for (const [k, lista] of Object.entries(PALAVRAS)){
-      if (cats.includes(k) && lista.some(p => new RegExp('\\b' + p + '\\b').test(nt))){ cat = k; break; }
+  // meio de pagamento dito na frase ("no pix", "no crédito", "em dinheiro")
+  const PAG_FALA = [['pix','pix'],['credito','credito'],['debito','debito'],['dinheiro','dinheiro'],['especie','dinheiro'],['boleto','boleto'],['transferencia','transferencia'],['ted','transferencia']];
+  for (const [dito, alvo] of PAG_FALA){
+    const re = new RegExp('\\b(no |na |em |com |pelo |pela )?(cartao (de )?)?' + dito + '\\b', 'i');
+    if (re.test(semAcento(t))){
+      const pg = pagamentos.find(p => semAcento(p).includes(alvo));
+      if (pg) setPag(pg, true);
+      const m = semAcento(t).match(re); t = t.slice(0, m.index) + ' ' + t.slice(m.index + m[0].length);
+      break;
     }
   }
-  if (!cat && cats.includes('Outros')) cat = 'Outros';
-  if (cat) setCat(cat);
+  t = t.replace(/\bcart[aã]o\b/i, ' ');
+
+  const nt = semAcento(t);
+  let cat = cats.find(k => nt.includes(semAcento(k)));
 
   let desc = t.replace(/\b(gastei|paguei|comprei|foi|de|do|da|com|no|na|em|por|pra|para|um|uma|reais?|centavos?)\b/gi, ' ')
               .replace(/\s+/g, ' ').trim();
   if (desc) $('#fDesc').value = desc.charAt(0).toUpperCase() + desc.slice(1);
+  if (cat) setCat(cat, true);
+  else { catManual = false; aoDigitarDesc(); }
   if (!valor) toast('Não peguei o valor, digite por favor');
 }
 
@@ -628,13 +750,14 @@ function renderLista(){
     <button class="chip ${catSel ? '' : 'on'}" onclick="catSel='';renderLista()">Todas</button>
     ${usadas.map(c => `<button class="chip ${c === catSel ? 'on' : ''}" style="--c:${cor(c)}" data-c="${esc(c)}" onclick="catSel=this.dataset.c;renderLista()">${emoji(c)} ${esc(c)}</button>`).join('')}
   </div>
+  ${pagSel ? `<button class="filtroAtivo" onclick="pagSel='';renderLista()">${emojiPag(pagSel)} ${esc(pagSel)} ✕</button>` : ''}
   <div id="lItens"></div>`;
   listar();
 }
 function listar(){
   const q = semAcento(busca.trim());
   const it = vis()
-    .filter(g => g.data.startsWith(mesVer) && (!catSel || g.cat === catSel) && (!q || semAcento(g.desc + ' ' + g.cat).includes(q)))
+    .filter(g => g.data.startsWith(mesVer) && (!catSel || g.cat === catSel) && (!pagSel || g.pag === pagSel) && (!q || semAcento(g.desc + ' ' + g.cat + ' ' + (g.pag || '')).includes(q)))
     .sort((a, b) => b.data.localeCompare(a.data) || b.id.localeCompare(a.id));
   if (!it.length){
     $('#lItens').innerHTML = `<div class="card vazio"><div>🧾</div>${q || catSel ? 'Nenhum gasto encontrado com esse filtro.' : 'Nenhum gasto neste mês ainda.'}</div>`;
@@ -652,7 +775,7 @@ function listar(){
 function linhaGasto(g){
   return `<button class="linha" onclick="abrir('${g.id}')">
     ${icone(g.cat)}
-    <div class="txt"><b>${esc(g.desc || g.cat)}</b><small>${esc(g.cat)}${ambAtivo === 'todos' ? ' · ' + ambDe(g.amb).ico + ' ' + esc(ambDe(g.amb).nome) : ''}${g.foto ? ' · 📎' : ''}</small></div>
+    <div class="txt"><b>${esc(g.desc || g.cat)}</b><small>${esc(g.cat)}${ambAtivo === 'todos' ? ' · ' + ambDe(g.amb).ico + ' ' + esc(ambDe(g.amb).nome) : ''}${g.pag ? ' · ' + esc(g.pag) : ''}${g.foto ? ' · 📎' : ''}</small></div>
     <div class="val num">${fmt(g.valor)}</div></button>`;
 }
 
@@ -665,6 +788,7 @@ function abrir(id){
     <div class="detInfo">
       <div><span>Ambiente</span><b>${ambDe(g.amb).ico} ${esc(ambDe(g.amb).nome)}</b></div>
       <div><span>Categoria</span><b>${emoji(g.cat)} ${esc(g.cat)}</b></div>
+      <div><span>Pagamento</span><b>${g.pag ? emojiPag(g.pag) + ' ' + esc(g.pag) : 'Não informado'}</b></div>
       <div><span>Data</span><b>${dataBR(g.data)}</b></div>
     </div>
     ${g.foto ? `<img class="recibo" src="${g.foto}" alt="Foto do recibo" style="margin-bottom:16px">` : ''}
@@ -679,7 +803,7 @@ function editar(id){ fecharSheet(); ir('novo'); editId = id; renderNovo(); }
 function excluir(id){
   const g = gastos.find(x => x.id === id);
   if (!confirm(`Excluir ${fmt(g.valor)} (${g.desc || g.cat})?`)) return;
-  gastos = gastos.filter(x => x.id !== id);
+  gastos = gastos.filter(x => x.id !== id); _base = null;
   salvar(); fecharSheet(); atualizarTopo(); render[paginaAtual](); toast('🗑️ Excluído');
 }
 
@@ -740,7 +864,7 @@ function renderRelatorio(){
   <div class="secao">Por categoria</div>
   <div class="card">
     ${ordem.length ? ordem.map(([c, v]) => `
-      <button class="catLinha" data-c="${esc(c)}" onclick="catSel=this.dataset.c;ir('lista')">
+      <button class="catLinha" data-c="${esc(c)}" onclick="catSel=this.dataset.c;pagSel='';ir('lista')">
         ${icone(c)}
         <div class="catInfo">
           <div class="catTopo"><b style="font-weight:500">${esc(c)}</b><span class="num"><b style="color:var(--text)">${fmt(v)}</b> · ${(v / total * 100).toFixed(0)}%</span></div>
@@ -748,6 +872,20 @@ function renderRelatorio(){
         </div>
       </button>`).join('') : '<div class="vazio"><div>📊</div>Sem gastos neste mês.</div>'}
   </div>
+  ${(() => {
+    const porPag = {};
+    doMes.forEach(g => { const k = g.pag || ''; porPag[k] = (porPag[k] || 0) + g.valor; });
+    const ord = Object.entries(porPag).sort((x, y) => y[1] - x[1]);
+    if (!ord.length || (ord.length === 1 && !ord[0][0])) return '';
+    return `<div class="secao">Por meio de pagamento</div><div class="card">${ord.map(([p, v]) => `
+      <button class="catLinha" ${p ? `data-p="${esc(p)}" onclick="pagSel=this.dataset.p;catSel='';ir('lista')"` : 'disabled'}>
+        <div class="ico" style="--c:var(--s0)">${p ? emojiPag(p) : '❔'}</div>
+        <div class="catInfo">
+          <div class="catTopo"><b style="font-weight:500">${p ? esc(p) : 'Não informado'}</b><span class="num"><b style="color:var(--text)">${fmt(v)}</b> · ${(v / total * 100).toFixed(0)}%</span></div>
+          <div class="trilho" style="--c:var(--brand)"><i style="width:${Math.max(v / ord[0][1] * 100, 2)}%"></i></div>
+        </div>
+      </button>`).join('')}</div>`;
+  })()}
   <div class="secao">Últimos 6 meses</div>
   <div class="card">
     <div class="mini">Toque numa barra para ver o mês</div>
@@ -799,6 +937,37 @@ function renderAjustes(){
     <div class="novaCat"><input id="novaCat" class="entrada" placeholder="Nova categoria"><button class="btn peq" onclick="addCat()">Adicionar</button></div>
   </div>
 
+  <div class="secao">Meios de pagamento</div>
+  <div class="lista">
+    ${pagamentos.map((p, i) => `<div class="opcao"><div class="ico" style="--c:var(--s0)">${emojiPag(p)}</div><div class="txt"><b>${esc(p)}</b></div>
+      <div class="acoesCat"><button onclick="moverPag(${i})" aria-label="Subir">▲</button><button onclick="removerPag(${i})" aria-label="Remover">✕</button></div></div>`).join('')}
+    <div class="novaCat"><input id="novoPag" class="entrada" placeholder="Ex.: Crédito Nubank, Cartão da empresa"><button class="btn peq" onclick="addPag()">Adicionar</button></div>
+  </div>
+
+  <div class="secao">✨ Categorização automática</div>
+  <div class="lista">
+    <button class="opcao" onclick="autoCat=!autoCat;salvar();renderAjustes()"><div class="ico" style="--c:var(--s3)">✨</div>
+      <div class="txt"><b>Sugerir categoria ao digitar</b><small>${autoCat ? 'Ligado' : 'Desligado'} · toque para ${autoCat ? 'desligar' : 'ligar'}</small></div><b style="color:${autoCat ? 'var(--good)' : 'var(--text-3)'}">${autoCat ? 'ON' : 'OFF'}</b></button>
+    <div class="aprendido">
+      <div style="color:var(--text)"><b>🧠 O que o app já aprendeu</b> com ${gastos.filter(g => g.desc).length} lançamentos</div>
+      ${resumoAprendido() || '<div>Ainda nada: cada despesa que você salva com descrição ensina o app.</div>'}
+    </div>
+  </div>
+  <div class="secao">Regras fixas</div>
+  <div class="lista">
+    ${regras.length ? regras.map((rg, i) => `<div class="regra">${icone(rg.cat)}<div class="txt"><b>“${esc(rg.termo)}”</b><small>vira ${esc(rg.cat)}</small></div>
+      <div class="acoesCat"><button onclick="removerRegra(${i})" aria-label="Remover regra">✕</button></div></div>`).join('')
+      : '<div class="regra"><div class="txt"><small>Nenhuma regra. Ex.: “posto shell” → Transporte. Regras vencem o que o app aprendeu.</small></div></div>'}
+    <div class="linhaForm"><input id="regraTermo" class="entrada" placeholder="Se a descrição tiver…"><select id="regraCat">${cats.map(c => `<option>${esc(c)}</option>`).join('')}</select></div>
+    <div class="novaCat" style="border-top:0;padding-top:0"><button class="btn peq" onclick="addRegra()">Adicionar regra</button>
+      <button class="btn peq sec" onclick="recategorizarOutros()">Revisar “Outros”</button></div>
+  </div>
+  <div class="card" style="margin-top:12px">
+    <div class="mini">Testar: digite uma descrição</div>
+    <input class="entrada" placeholder="Ex.: Drogasil, Posto Ipiranga…" oninput="testarCat(this.value)" style="margin-top:8px">
+    <div class="testeRes" id="testeRes"></div>
+  </div>
+
   <div class="secao">🤖 Leitura do recibo com IA</div>
   <div class="card">
     <input class="entrada" type="password" placeholder="Chave da API (sk-ant-…)" autocomplete="off" value="${esc(chave)}"
@@ -834,6 +1003,45 @@ function removerAmb(i){
   if (ambAtivo === a.id) setAmbiente(ambientes[0].id);
   salvar(); atualizarTopo(); renderAjustes();
 }
+function addPag(){
+  const v = $('#novoPag').value.trim();
+  if (!v) return;
+  if (pagamentos.some(p => semAcento(p) === semAcento(v))){ toast('Já existe'); return; }
+  pagamentos.push(v.slice(0, 30)); salvar(); renderAjustes(); toast('✅ Meio de pagamento adicionado');
+}
+function removerPag(i){
+  if (!confirm(`Remover "${pagamentos[i]}"? Os gastos já lançados continuam com essa informação.`)) return;
+  pagamentos.splice(i, 1); salvar(); renderAjustes();
+}
+function moverPag(i){ if (i < 1) return; [pagamentos[i - 1], pagamentos[i]] = [pagamentos[i], pagamentos[i - 1]]; salvar(); renderAjustes(); }
+function resumoAprendido(){
+  const t = base().termos, porCat = {};
+  for (const [w, cs] of Object.entries(t)){
+    const [c, n] = maisVotado(cs); const tot = Object.values(cs).reduce((a, x) => a + x, 0);
+    if (cats.includes(c) && n / tot >= 0.6) (porCat[c] = porCat[c] || []).push([w, n]);
+  }
+  return cats.filter(c => porCat[c]).map(c => `<div>${emoji(c)} <b>${esc(c)}:</b> ${porCat[c].sort((a, b) => b[1] - a[1]).slice(0, 6).map(x => esc(x[0])).join(', ')}</div>`).join('');
+}
+function addRegra(){
+  const termo = $('#regraTermo').value.trim(), cat = $('#regraCat').value;
+  if (termo.length < 2){ toast('Digite a palavra da regra'); return; }
+  regras = regras.filter(rg => semAcento(rg.termo) !== semAcento(termo));
+  regras.unshift({termo: termo.slice(0, 40), cat}); salvar(); renderAjustes(); toast('✅ Regra criada');
+}
+function removerRegra(i){ regras.splice(i, 1); salvar(); renderAjustes(); }
+function testarCat(v){
+  const pr = preverCategoria(v), pg = preverPagamento(v);
+  $('#testeRes').innerHTML = !v.trim() ? '' : pr ? `→ ${emoji(pr.cat)} <b>${esc(pr.cat)}</b> (${esc(pr.motivo)})${pg ? ` · ${emojiPag(pg)} ${esc(pg)}` : ''}` : '→ Sem sugestão. Crie uma regra ou lance algumas vezes para o app aprender.';
+}
+function recategorizarOutros(){
+  const alvo = gastos.filter(g => g.cat === 'Outros' && g.desc);
+  const mud = alvo.map(g => [g, preverCategoria(g.desc)]).filter(([g, pr]) => pr && pr.cat !== 'Outros');
+  if (!mud.length){ alert(alvo.length ? 'Não encontrei sugestões para os gastos em "Outros".' : 'Não há gastos em "Outros".'); return; }
+  const prev = mud.slice(0, 12).map(([g, pr]) => `• ${g.desc} → ${pr.cat}`).join('\n');
+  if (!confirm(`Encontrei ${mud.length} gasto(s) em "Outros" que podem ir para outra categoria:\n\n${prev}${mud.length > 12 ? '\n…' : ''}\n\nAplicar?`)) return;
+  mud.forEach(([g, pr]) => g.cat = pr.cat); _base = null;
+  salvar(); renderAjustes(); toast(`✅ ${mud.length} gasto(s) recategorizado(s)`);
+}
 function addCat(){
   const v = $('#novaCat').value.trim();
   if (!v) return;
@@ -862,14 +1070,14 @@ async function compartilharArquivo(nome, conteudo, tipo){
 }
 function exportarCSV(){
   const q = s => '"' + String(s ?? '').replace(/"/g, '""') + '"';
-  const linhas = [['Data','Ambiente','Categoria','Descrição','Valor','Recibo'].join(';')];
+  const linhas = [['Data','Ambiente','Categoria','Descrição','Pagamento','Valor','Recibo'].join(';')];
   vis().sort((a, b) => a.data.localeCompare(b.data)).forEach(g =>
-    linhas.push([dataBR(g.data), q(ambDe(g.amb).nome), q(g.cat), q(g.desc), g.valor.toFixed(2).replace('.', ','), g.foto ? 'sim' : ''].join(';')));
+    linhas.push([dataBR(g.data), q(ambDe(g.amb).nome), q(g.cat), q(g.desc), q(g.pag), g.valor.toFixed(2).replace('.', ','), g.foto ? 'sim' : ''].join(';')));
   const nome = ambAtivo === 'todos' ? 'todos' : semAcento(ambDe(ambAtivo).nome).replace(/[^a-z0-9]+/g, '-');
   compartilharArquivo(`despesas-${nome}-${hoje()}.csv`, '﻿' + linhas.join('\r\n'), 'text/csv');
 }
 function exportarBackup(){
-  compartilharArquivo(`backup-despesas-${hoje()}.json`, JSON.stringify({versao: 2, gastos, cats, ambientes, orcamentos}), 'application/json');
+  compartilharArquivo(`backup-despesas-${hoje()}.json`, JSON.stringify({versao: 3, gastos, cats, ambientes, orcamentos, pagamentos, regras}), 'application/json');
 }
 function importar(inp){
   const f = inp.files[0]; if (!f) return;
@@ -887,6 +1095,9 @@ function importar(inp){
         }
       });
       if (Array.isArray(d.cats)) d.cats.forEach(c => { if (!cats.includes(c)) cats.push(c); });
+      if (Array.isArray(d.pagamentos)) d.pagamentos.forEach(x => { if (!pagamentos.includes(x)) pagamentos.push(x); });
+      if (Array.isArray(d.regras)) d.regras.forEach(x => { if (x && x.termo && !regras.some(y => semAcento(y.termo) === semAcento(x.termo))) regras.push(x); });
+      _base = null;
       if (Array.isArray(d.ambientes)) d.ambientes.forEach(a => { if (a && a.id && !ambientes.some(x => x.id === a.id)) ambientes.push(a); });
       if (d.orcamentos) Object.entries(d.orcamentos).forEach(([k, v]) => { if (!orcamentos[k]) orcamentos[k] = v; });
       if (d.orcamento && !orcamentos.pessoal) orcamentos.pessoal = d.orcamento;
@@ -900,7 +1111,7 @@ function apagarTudo(){
   if (!gastos.length) return;
   if (!confirm(`Apagar TODOS os ${gastos.length} gastos, de todos os ambientes? Isso não pode ser desfeito.`)) return;
   if (!confirm('Tem certeza? Recomendo fazer um backup antes.')) return;
-  gastos = []; salvar(); atualizarTopo(); renderAjustes(); toast('Tudo apagado');
+  gastos = []; _base = null; salvar(); atualizarTopo(); renderAjustes(); toast('Tudo apagado');
 }
 
 /* ---------- PIN ---------- */
