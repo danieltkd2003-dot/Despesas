@@ -1,0 +1,13 @@
+{
+ "name": "Controle de Despesas",
+ "short_name": "Despesas",
+ "start_url": "./index.html",
+ "scope": "./",
+ "display": "standalone",
+ "background_color": "#eef2f7",
+ "theme_color": "#1565c0",
+ "lang": "pt-BR",
+ "icons": [
+  {"src": "icone.png", "sizes": "180x180", "type": "image/png"}
+ ]
+}
